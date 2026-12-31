@@ -1,0 +1,5 @@
+---
+roles:
+  - name: softasap.sa-sql-server
+    src: https://github.com/softasap/sa-sql-server.git
+    version: master

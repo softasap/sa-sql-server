@@ -1,0 +1,19 @@
+# Managed by sa-sql-server — Microsoft SQL Server + prod (tools) repositories.
+# Mirrors the official packages.microsoft.com config.repo shapes for the
+# selected release line; each repo pulls its current signing key from
+# repodata/repomd.xml.key so upstream key rotation needs no role change here.
+[mssql-server-{{ mssql_release }}]
+name=mssql-server-{{ mssql_release }}
+baseurl=https://packages.microsoft.com/rhel/{{ ansible_distribution_major_version }}/mssql-server-{{ mssql_release }}/
+gpgcheck=1
+repo_gpgcheck=1
+enabled=1
+gpgkey=https://packages.microsoft.com/rhel/{{ ansible_distribution_major_version }}/mssql-server-{{ mssql_release }}/repodata/repomd.xml.key
+
+[microsoft-prod]
+name=Microsoft prod repository
+baseurl=https://packages.microsoft.com/rhel/{{ ansible_distribution_major_version }}/prod/
+repo_gpgcheck=0
+gpgcheck=0
+enabled=1
+gpgkey=https://packages.microsoft.com/rhel/{{ ansible_distribution_major_version }}/prod/repodata/repomd.xml.key

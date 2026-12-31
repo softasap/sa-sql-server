@@ -1,3 +1,3 @@
 ---
-
-  - include: tasks_microsoft_sql_server.yml
+- name: MSSQL Server | Apply microsoft sql server setup
+  ansible.builtin.include_tasks: tasks_microsoft_sql_server.yml

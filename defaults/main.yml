@@ -1,19 +1,33 @@
 ---
-# defaults file for sa-sql-server
-
-
-# Password for the SA user (required)
+# Password for the SA user (required by mssql-conf setup).
+#
+# !! CHANGE ME IN PRODUCTION !!
+# This default exists only so lab/test installs run out of the box. SQL Server
+# enforces password complexity (8+ chars, mixed case + digits + symbols) and
+# the value below satisfies it, but it is a published default — never use it
+# on a real box. Set mssql_sa_password from your secret store at playbook level.
 mssql_sa_password: "YourStrong1Passw0rd"
 
-# Product ID of the version of SQL server you're installing
-# Must be evaluation, developer, express, web, standard, enterprise, or your 25 digit product key
-# Defaults to developer
+# Product ID of the SQL Server edition you're installing.
+# Must be evaluation, developer, express, web, standard, enterprise,
+# or your 25 digit product key. Defaults to developer.
 mssql_pid: developer
+
+# SQL Server release line to install (upstream repo selector):
+#   "2025" (default, current GA) — ubuntu 22.04/24.04 + EL 9
+#   "2022" — ubuntu 20.04/22.04 + EL 8/9 (NOT ubuntu 24.04: no noble suite)
+#   "2019" — ubuntu 20.04 + EL 8 only
+# Repo paths are derived; see vars/main.yml for the support matrix the role
+# asserts against.
+mssql_release: "2025"
+
+# TCP port SQL Server listens on (liveness wait)
+mssql_port: 1433
 
 # Install SQL Server Agent (recommended)
 option_sql_install_agent: true
 
-# Install SQL Server Full Text Search (optional)
+# Install SQL Server Full-Text Search (optional)
 option_sql_install_fulltext: false
 
 # Create an additional user with sysadmin privileges (optional)

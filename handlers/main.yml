@@ -1,2 +1,3 @@
 ---
-# handlers file for sa-sql-server
+# No handlers: the role restarts SQL Server inline (only when fresh setup or
+# agent-enablement actually happened), so re-converges never churn the service.

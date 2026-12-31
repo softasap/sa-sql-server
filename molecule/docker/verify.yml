@@ -1,0 +1,170 @@
+---
+# Docker scenario GOLD verify: containers run real systemd under the safe
+# cgroup-v2 recipe, so the full round-trip (incl. service restart survival)
+# is asserted here too — same as the libvirt default scenario.
+- name: Verify microsoft sql server installation (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+  vars_files:
+    - ../../defaults/main.yml
+    - ../../vars/main.yml
+  vars:
+    mssql_sqlcmd: /opt/mssql-tools18/bin/sqlcmd
+    mssql_gold_db: golddb
+    mssql_gold_table: golddb.dbo.gold_roundtrip
+    mssql_gold_value: "gold-{{ inventory_hostname }}-roundtrip"
+    # DB creation runs in its OWN batch: any reference to a DB created in the
+    # same T-SQL batch dies with error 911 (sysdatabases not refreshed
+    # mid-batch, observed live 2026-12-30). Table ops use fully qualified
+    # three-part names, no USE.
+    mssql_gold_db_query: "IF DB_ID('{{ mssql_gold_db }}') IS NULL CREATE DATABASE {{ mssql_gold_db }};"
+    mssql_gold_write_query: >-
+      IF OBJECT_ID('{{ mssql_gold_table }}') IS NULL CREATE TABLE {{ mssql_gold_table }} (id INT IDENTITY(1,1), marker VARCHAR(64) NOT NULL);
+      IF NOT EXISTS (SELECT 1 FROM {{ mssql_gold_table }} WHERE marker = '{{ mssql_gold_value }}') INSERT INTO {{ mssql_gold_table }} (marker) VALUES ('{{ mssql_gold_value }}');
+      SELECT marker FROM {{ mssql_gold_table }} WHERE marker = '{{ mssql_gold_value }}';
+    mssql_gold_read_query: >-
+      SELECT marker FROM {{ mssql_gold_table }} WHERE marker = '{{ mssql_gold_value }}';
+  tasks:
+    - name: Verify | Collect package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert mssql-server package is installed
+      ansible.builtin.assert:
+        that:
+          - "'mssql-server' in ansible_facts.packages"
+        fail_msg: "mssql-server package is not installed"
+        success_msg: "mssql-server package is installed"
+
+    - name: Verify | Extract installed engine major version
+      ansible.builtin.set_fact:
+        mssql_installed_major: "{{ ansible_facts.packages['mssql-server'][0].version.split('.')[0] }}"
+
+    - name: Verify | Assert engine major matches the selected release line
+      ansible.builtin.assert:
+        that:
+          - mssql_installed_major | string == mssql_release_major[mssql_release | string] | string
+        fail_msg: >-
+          installed major {{ mssql_installed_major }} does not match release
+          {{ mssql_release }} (expected {{ mssql_release_major[mssql_release | string] }}.x)
+        success_msg: >-
+          installed mssql-server {{ ansible_facts.packages['mssql-server'][0].version }}
+          matches release line {{ mssql_release }}
+
+    - name: Verify | Stat sqlcmd binary
+      ansible.builtin.stat:
+        path: "{{ mssql_sqlcmd }}"
+      register: mssql_sqlcmd_stat
+
+    - name: Verify | Assert sqlcmd is present and executable
+      ansible.builtin.assert:
+        that:
+          - mssql_sqlcmd_stat.stat.exists
+          - mssql_sqlcmd_stat.stat.executable
+        fail_msg: "{{ mssql_sqlcmd }} missing or not executable"
+        success_msg: "{{ mssql_sqlcmd }} present"
+
+    - name: Verify | Collect service facts
+      ansible.builtin.service_facts:
+
+    - name: Verify | Assert mssql-server service is running
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['mssql-server.service'].state == 'running'
+        fail_msg: "mssql-server service is not running"
+        success_msg: "mssql-server service is running"
+
+    - name: Verify | GOLD create database (own batch — see vars note)
+      ansible.builtin.command:
+        argv:
+          - "{{ mssql_sqlcmd }}"
+          - -S
+          - 127.0.0.1
+          - -U
+          - SA
+          - -P
+          - "{{ mssql_sa_password }}"
+          - -C
+          - -b
+          - -Q
+          - "{{ mssql_gold_db_query }}"
+      register: mssql_gold_dbcreate
+      until: mssql_gold_dbcreate.rc == 0
+      retries: 6
+      delay: 10
+      changed_when: false
+      no_log: true
+
+    - name: Verify | GOLD write (create table, insert unique marker, read back)
+      ansible.builtin.command:
+        argv:
+          - "{{ mssql_sqlcmd }}"
+          - -S
+          - 127.0.0.1
+          - -U
+          - SA
+          - -P
+          - "{{ mssql_sa_password }}"
+          - -C
+          - -b
+          - -Q
+          - "{{ mssql_gold_write_query }}"
+      register: mssql_gold_write
+      until: mssql_gold_write.rc == 0
+      retries: 6
+      delay: 10
+      changed_when: false
+      no_log: true
+
+    - name: Verify | Assert GOLD marker read back matches control-side value
+      ansible.builtin.assert:
+        that:
+          - mssql_gold_value in mssql_gold_write.stdout
+        fail_msg: "GOLD round-trip failed: marker {{ mssql_gold_value }} not in output"
+        success_msg: "GOLD round-trip write+read OK"
+
+    - name: Verify | Restart mssql-server for data-survival proof
+      ansible.builtin.service:
+        name: mssql-server
+        state: restarted
+      register: mssql_verify_restart
+
+    - name: Verify | Wait for SQL Server port after restart
+      ansible.builtin.wait_for:
+        port: "{{ mssql_port }}"
+        timeout: 300
+
+    - name: Verify | GOLD re-read after restart (data must survive)
+      ansible.builtin.command:
+        argv:
+          - "{{ mssql_sqlcmd }}"
+          - -S
+          - 127.0.0.1
+          - -U
+          - SA
+          - -P
+          - "{{ mssql_sa_password }}"
+          - -C
+          - -b
+          - -Q
+          - "{{ mssql_gold_read_query }}"
+      register: mssql_gold_reread
+      until: mssql_gold_reread.rc == 0 and mssql_gold_value in mssql_gold_reread.stdout
+      retries: 12
+      delay: 10
+      changed_when: false
+      no_log: true
+
+    - name: Verify | Assert GOLD marker survived the restart
+      ansible.builtin.assert:
+        that:
+          - mssql_gold_value in mssql_gold_reread.stdout
+        fail_msg: "restart-survival failed: marker lost after service restart"
+        success_msg: "restart-survival OK — data survived mssql-server restart"
+
+    - name: Verify | Show installed version
+      ansible.builtin.debug:
+        msg: >-
+          mssql-server {{ ansible_facts.packages['mssql-server'][0].version }}
+          (release line {{ mssql_release }}, engine major {{ mssql_installed_major }})
