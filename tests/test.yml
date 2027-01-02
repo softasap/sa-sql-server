@@ -1,30 +1,17 @@
 ---
-- hosts: all
+# Legacy direct-playbook test entry point (not used by molecule).
+# The role name is never hardcoded: pass it via extra vars, e.g.
+#   ansible-playbook -i inventory -e role_under_test=sa-sql-server tests/test.yml
+# Molecule scenarios use include_role the same way (see molecule/*/converge.yml).
+- name: Test role
+  hosts: all
+  vars:
+    ansible_python_interpreter: auto
 
-  pre_tasks:
-
-    - name: TRAVIS TEST | Ensure multiverse repo is enabled
-      apt_repository:
-        repo: "{{ item }}"
-        update_cache: false
-      register: multiverse_installed
-      when: ansible_distribution == 'Ubuntu'
-      sudo: yes
-      with_items:
-        - 'deb http://archive.ubuntu.com/ubuntu {{ansible_distribution_release}} multiverse'
-        - 'deb-src http://archive.ubuntu.com/ubuntu {{ansible_distribution_release}} multiverse'
-        - 'deb http://archive.ubuntu.com/ubuntu {{ansible_distribution_release}}-updates multiverse'
-        - 'deb-src http://archive.ubuntu.com/ubuntu {{ansible_distribution_release}}-updates multiverse'
-
-    - apt:
-        update_cache: true
-      when: multiverse_installed is changed
-      sudo: yes
-
-  roles:
-    - {
-        role: "role_under_test",
-        extra_extension_params: "--user-data-dir /home/root/.code-root-user-data", 
+  tasks:
+    - name: Apply role under test
+      ansible.builtin.include_role:
+        name: "{{ role_under_test }}"
+      vars:
         docker_test: true
-      }
-
+        preferred_python_version: "3"

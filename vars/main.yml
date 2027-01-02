@@ -1,2 +1,54 @@
 ---
-# vars file for sa-sql-server
+# SQL Server release line -> engine major version (15.x=2019, 16.x=2022, 17.x=2025)
+mssql_release_major:
+  "2019": 15
+  "2022": 16
+  "2025": 17
+
+# Upstream support matrix (probed live on packages.microsoft.com, 2026-12-30):
+# ubuntu suites and EL majors that carry each mssql-server release line.
+# Debian and Alpine have no mssql-server repos at all (evidence-backed drops).
+mssql_release_ubuntu:
+  "2019":
+    - focal
+  "2022":
+    - focal
+    - jammy
+  "2025":
+    - jammy
+    - noble
+
+mssql_release_el:
+  "2019":
+    - "8"
+  "2022":
+    - "8"
+    - "9"
+  "2025":
+    - "9"
+
+# Signing keys installed for apt repos. mssql repos are currently signed with
+# the legacy key (microsoft.asc, BE1229CF — verified on 2025/2022/prod Release
+# files); microsoft-rolling.asc is installed too so future key rotation
+# (the microsoft-2025 key, AA86F75E) does not break updates. Both are merged
+# into one dearmored keyring because apt deb822 Signed-By takes a single
+# keyring path (or fingerprints) — not a URL list.
+mssql_gpgkey_urls:
+  - https://packages.microsoft.com/keys/microsoft.asc
+  - https://packages.microsoft.com/keys/microsoft-rolling.asc
+mssql_keyring_path: /usr/share/keyrings/microsoft-mssql.gpg
+
+# SQL Server Agent ships as a separate mssql-server-agent package for 2019 and
+# 2022. SQL Server 2025 bundles the Agent into mssql-server itself — the 2025
+# repos carry NO mssql-server-agent package (probed 2026-12-30: neither the
+# jammy Packages file nor the rhel/9 primary.xml lists it); enablement goes
+# through the sqlagent.enabled mssql-conf knob only.
+mssql_agent_package:
+  "2019": mssql-server-agent
+  "2022": mssql-server-agent
+  "2025": null
+
+# ODBC developer package name per family (mssql-tools18 dependency)
+mssql_odbc_dev_package:
+  Debian: unixodbc-dev
+  RedHat: unixODBC-devel

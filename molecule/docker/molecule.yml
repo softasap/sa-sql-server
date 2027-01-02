@@ -1,0 +1,35 @@
+---
+dependency:
+  name: galaxy
+driver:
+  name: docker
+# Docker scenario is Ubuntu-only (geerlingguy images with systemd + python3;
+# the geerlingguy rocky9 image has broken sudo/PAM in containers — see
+# sa-A-sample AGENTS.md). ubuntu2604 is dropped: packages.microsoft.com
+# ubuntu/26.04/ carries only mssql-server-preview — no GA mssql-server suite
+# exists for 26.04 (probed 2026-12-30). ubuntu2404 (noble) is a supported
+# SQL Server 2025 platform, so the FULL install + GOLD round-trip runs here.
+platforms:
+  - name: ubuntu2404
+    image: "geerlingguy/docker-ubuntu2404-ansible:latest"
+    # Safe systemd-in-container recipe (cgroup v2) — see sa-A-sample AGENTS.md
+    # "Docker scenario: host isolation": never bind host /sys/fs/cgroup and
+    # never use cgroupns_mode: host (containerized systemd can kill host
+    # services — observed host reboots). The wrapper mounts a fresh cgroup2
+    # inside the private cgroup namespace, confined to this container's scope.
+    command: ${MOLECULE_DOCKER_COMMAND:-/bin/sh -c 'mount -t cgroup2 cgroup /sys/fs/cgroup && exec /sbin/init'}
+    command_handling: correct
+    cgroupns_mode: private
+    privileged: true
+    pre_build_image: true
+provisioner:
+  name: ansible
+  log: true
+  inventory:
+    host_vars:
+      ubuntu2404:
+        role_under_test: ${MOLECULE_TEST_ROLE:-role_under_test}
+verifier:
+  name: ansible
+scenario:
+  name: docker

@@ -1,131 +1,363 @@
 ---
+# Microsoft SQL Server on Linux.
+#
+# Ported from the legacy 2017/xenial-era flow:
+#  - legacy probed "already installed" with sqlcmd -P <password> (password
+#    visible in process listing on every converge). A datadir stat is honest,
+#    idempotent and secret-free: mssql-conf setup populates
+#    /var/opt/mssql/data on first run only.
+#  - legacy apt_key + two apt_repository stanzas (xenial, SQL 2017) ->
+#    deb822_repository (apt) / official-shaped repo file (EL), tracking the
+#    current GA release line selected by mssql_release.
+#  - legacy had a `when: mssql_present os failed` typo (undefined variable ->
+#    always falsy) so mssql-tools were silently NEVER installed; tools18 is
+#    now installed unconditionally.
+#  - legacy never enabled the Agent after installing mssql-server-agent;
+#    the sqlagent.enabled mssql-conf knob is now set (idempotently).
+# All sqlcmd invocations go through argv lists and no_log so the SA password
+# never appears in command lines, process listings or logs.
+# mssql-tools18 sqlcmd encrypts by default (-C trusts the instance's
+# self-signed certificate for local connections).
 
-  - name: MSSQL Server | Check installed
-    shell: "/opt/mssql-tools/bin/sqlcmd -S localhost -U SA-P {{ mssql_sa_password }} -Q \"SELECT @@VERSION\" 2>/dev/null"
-    become: yes
-    register: mssql_present
-    changed_when: False
-    ignore_errors: yes
-    tags:
-      - mssql
+- name: MSSQL Server | Check whether SQL Server is already configured
+  ansible.builtin.stat:
+    path: /var/opt/mssql/data/master.mdf
+  # datadir is root-only (0700) once setup has run — probe must be root or
+  # every re-run after first setup dies with EACCES
+  become: true
+  register: mssql_datadir
+  tags:
+    - mssql
 
+- name: MSSQL Server | Set setup-needed fact
+  ansible.builtin.set_fact:
+    mssql_setup_needed: "{{ not mssql_datadir.stat.exists }}"
+  tags:
+    - mssql
 
-  - name: MSSQL Server | Add key
-    apt_key: url="https://packages.microsoft.com/keys/microsoft.asc" state=present
-    become: yes
-    when: mssql_present is failed
-    tags:
-      - mssql
+- name: MSSQL Server | Assert the (distro, release) combination is supported upstream
+  ansible.builtin.assert:
+    that:
+      - mssql_release | string in mssql_release_major
+      - _mssql_distro_supported
+    fail_msg: >-
+      SQL Server {{ mssql_release }} is not published for
+      {{ ansible_distribution }} {{ ansible_distribution_version }}.
+      Supported: {{ mssql_release_ubuntu | combine(mssql_release_el) }}.
+      See vars/main.yml (probed {{ mssql_support_probed }}).
+    success_msg: >-
+      SQL Server {{ mssql_release }} on
+      {{ ansible_distribution }} {{ ansible_distribution_version }} is a
+      supported combination.
+  vars:
+    mssql_support_probed: 2026-12-30
+    _mssql_distro_supported: >-
+      {{ (ansible_os_family == 'Debian'
+          and ansible_distribution_release in mssql_release_ubuntu[mssql_release | string])
+         or
+         (ansible_os_family == 'RedHat'
+          and ansible_distribution_major_version in mssql_release_el[mssql_release | string]) }}
+  tags:
+    - mssql
 
-  - name: MSSQL Server | Add apt repository (1/2 mssql-server)
-    apt_repository:
-      repo: deb [arch=amd64] https://packages.microsoft.com/ubuntu/16.04/mssql-server xenial main
-      state: present
-      filename: 'mssql-server'
-    become: yes
-    when: mssql_present is failed
-    tags:
-      - mssql
-
-  - name: MSSQL Server | Add apt repository (2/2 prod)
-    apt_repository:
-      repo: deb [arch=amd64] https://packages.microsoft.com/ubuntu/16.04/prod xenial main
-      state: present
-      filename: 'prod'
-    become: yes
-    when: mssql_present is failed
-    tags:
-      - mssql
-
-  - name: MSSQL Server | Install mssql-server packages
-    apt: pkg="mssql-server" state="present"
-    become: yes
-    when: mssql_present is failed
-    tags:
-      - mssql
-
-  - name: MSSQL Server | Ensure SQL Server stopped before configuration
-    service: name="mssql-server" enabled="yes" state="stopped"
-    when: docker_test is not defined
-    become: yes
-    tags:
-      - mssql
-
-  - name: MSSQL Server | Running mssql-conf setup...
-    shell: /opt/mssql/bin/mssql-conf -n setup accept-eula
-    environment:
-      MSSQL_SA_PASSWORD: "{{ mssql_sa_password }}"
-      MSSQL_PID: "{{ mssql_pid }}"
-    become: yes
-    when: docker_test is not defined and mssql_present is failed
-    tags:
-      - mssql
-      - skip_ansible_lint
-
-  - name: MSSQL Server | Installing mssql-tools and unixODBC developer
-    apt:
-      pkg:
-        - mssql-tools
-        - unixodbc-dev
-      state: present
-    environment:
-      ACCEPT_EULA: Y
-    become: yes
-    when: mssql_present os failed
-    tags:
-      - mssql
-
-  - include: use/__add_to_path.yml extra_path="/opt/mssql-tools/bin"
-
-  - name: MSSQL Server | Installing SQL Server Agent...
-    apt:
-      pkg:
-        - mssql-server-agent
-      state: present
-    become: yes
-    when: option_sql_install_agent
-    tags:
-      - mssql
-
-  - name: MSSQL Server | Installing SQL Server Full-Text Search...
-    apt:
-      pkg:
-        - mssql-server-fts
-      state: present
-    become: yes
-    when: option_sql_install_fulltext
-    tags:
-      - mssql
-
-  - block:
-
-    - name: MSSQL Server | Restarting SQL Server...
-      service: name="mssql-server" enabled="yes" state="restarted"
-      become: yes
+- name: MSSQL Server | Debian/Ubuntu repository wiring
+  when: ansible_os_family == 'Debian'
+  block:
+    - name: MSSQL Server | Ensure python3-debian for deb822_repository
+      ansible.builtin.apt:
+        name: python3-debian
+        state: present
+        update_cache: true
+        cache_valid_time: 86400
+      become: true
+      retries: 5
+      delay: 30
+      register: mssql_pydebian_install
+      until: mssql_pydebian_install is not failed
       tags:
         - mssql
 
-    - name: MSSQL Server | Waiting for port
-      wait_for: port="1433"
-      become: yes
+    - name: MSSQL Server | Ensure /usr/share/keyrings exists
+      ansible.builtin.file:
+        path: /usr/share/keyrings
+        state: directory
+        mode: "0755"
+      become: true
       tags:
         - mssql
 
-    - name: MSSQL Server | Check installed version
-      shell: "/opt/mssql-tools/bin/sqlcmd -S localhost -U SA -P {{ mssql_sa_password }} -Q \"SELECT @@VERSION\""
-      become: yes
-      register: mssql_version_result
-      until: mssql_version_result.rc == 0
-      retries: 10
-      delay: 10
+    # apt's deb822 Signed-By accepts ONE keyring file (or fingerprints) — not
+    # a URL list. Download both Microsoft signing keys (legacy BE1229CF still
+    # signs the mssql Release files; rolling key future-proofs rotation) and
+    # merge them into a single dearmored keyring.
+    - name: MSSQL Server | Download Microsoft signing keys
+      ansible.builtin.get_url:
+        url: "{{ item }}"
+        dest: "/usr/share/keyrings/{{ item | basename }}"
+        mode: "0644"
+      become: true
+      loop: "{{ mssql_gpgkey_urls }}"
+      register: mssql_keys_download
       tags:
         - mssql
-        - skip_ansible_lint
 
+    - name: MSSQL Server | Check merged keyring state
+      ansible.builtin.stat:
+        path: "{{ mssql_keyring_path }}"
+      become: true
+      register: mssql_combined_keyring
+      tags:
+        - mssql
+
+    - name: MSSQL Server | Merge keys into one dearmored keyring
+      ansible.builtin.shell: |
+        rm -f {{ mssql_keyring_path }}
+        {% for key_url in mssql_gpgkey_urls %}
+        gpg --dearmor < /usr/share/keyrings/{{ key_url | basename }} >> {{ mssql_keyring_path }}
+        {% endfor %}
+      args:
+        executable: /bin/bash
+      become: true
+      when: mssql_keys_download is changed or not mssql_combined_keyring.stat.exists
+      changed_when: true
+      tags:
+        - mssql
+
+    - name: MSSQL Server | Wire Microsoft apt repositories (mssql-server + prod)
+      ansible.builtin.deb822_repository:
+        name: "{{ item.name }}"
+        types: deb
+        uris: "{{ item.uris }}"
+        suites: "{{ item.suites }}"
+        components: main
+        architectures: amd64
+        signed_by: "{{ mssql_keyring_path }}"
+        enabled: true
+        state: present
+      become: true
+      loop:
+        - name: mssql-server
+          uris: "https://packages.microsoft.com/ubuntu/{{ ansible_distribution_version }}/mssql-server-{{ mssql_release }}"
+          suites: "{{ ansible_distribution_release }}"
+        - name: microsoft-prod
+          uris: "https://packages.microsoft.com/ubuntu/{{ ansible_distribution_version }}/prod"
+          suites: "{{ ansible_distribution_release }}"
+      tags:
+        - mssql
+
+    - name: MSSQL Server | Refresh apt lists after repository wiring
+      ansible.builtin.apt:
+        update_cache: true
+      become: true
+      changed_when: false
+      tags:
+        - mssql
+
+- name: MSSQL Server | EL repository wiring
+  when: ansible_os_family == 'RedHat'
+  block:
+    - name: MSSQL Server | Install Microsoft yum repository file
+      ansible.builtin.template:
+        src: microsoft-mssql.repo.j2
+        dest: /etc/yum.repos.d/microsoft-mssql.repo
+        mode: "0644"
+      become: true
+      register: mssql_rhel_repos
+      tags:
+        - mssql
+
+- name: MSSQL Server | Install mssql-server
+  ansible.builtin.package:
+    name: mssql-server
+    state: present
+  become: true
+  environment:
+    ACCEPT_EULA: "Y"
+  tags:
+    - mssql
+
+- name: MSSQL Server | Install mssql-tools18 and ODBC developer package
+  ansible.builtin.package:
+    name:
+      - mssql-tools18
+      - "{{ mssql_odbc_dev_package[ansible_os_family] }}"
+    state: present
+  become: true
+  environment:
+    ACCEPT_EULA: "Y"
+  tags:
+    - mssql
+
+- name: MSSQL Server | Wire sqlcmd into the system PATH
+  ansible.builtin.include_tasks: use/__add_to_path.yml
+  vars:
+    extra_path: /opt/mssql-tools18/bin
+  tags:
+    - mssql
+
+- name: MSSQL Server | Initial configuration
+  when: mssql_setup_needed | bool
+  block:
+    - name: MSSQL Server | Ensure SQL Server stopped before configuration
+      ansible.builtin.service:
+        name: mssql-server
+        enabled: true
+        state: stopped
+      become: true
+      tags:
+        - mssql
+
+    # -n = non-interactive; accepts the EULA and initializes the datadir from
+    # the MSSQL_SA_PASSWORD / MSSQL_PID environment. no_log keeps the SA
+    # password out of the run log. Fails loudly when already configured,
+    # which is guarded by mssql_setup_needed.
+    - name: MSSQL Server | Running mssql-conf setup
+      ansible.builtin.command: /opt/mssql/bin/mssql-conf -n setup accept-eula
+      become: true
+      environment:
+        MSSQL_SA_PASSWORD: "{{ mssql_sa_password }}"
+        MSSQL_PID: "{{ mssql_pid }}"
+      register: mssql_setup
+      changed_when: mssql_setup.rc == 0
+      no_log: true
+      tags:
+        - mssql
+
+- name: MSSQL Server | Installing SQL Server Agent
+  ansible.builtin.package:
+    name: "{{ mssql_agent_package[mssql_release | string] }}"
+    state: present
+  become: true
+  environment:
+    ACCEPT_EULA: "Y"
+  # SQL Server 2025 bundles the Agent (no separate package — see vars/main.yml)
+  when:
+    - option_sql_install_agent | bool
+    - mssql_agent_package[mssql_release | string] is not none
+  tags:
+    - mssql
+
+# mssql-conf `get sqlagent.enabled` is broken in 2025 (reports "No setting
+# found" even when /var/opt/mssql/mssql.conf carries [sqlagent] enabled=true;
+# observed live 2026-12-30) — gate on the config file itself instead, so the
+# set task runs once and idempotence stays green.
+- name: MSSQL Server | Read mssql.conf SQL Agent state
+  ansible.builtin.slurp:
+    src: /var/opt/mssql/mssql.conf
+  become: true
+  register: mssql_conf_raw
+  failed_when: false
+  when: option_sql_install_agent | bool
+  tags:
+    - mssql
+
+- name: MSSQL Server | Parse SQL Agent enabled flag
+  ansible.builtin.set_fact:
+    mssql_agent_enabled: >-
+      {{ (mssql_conf_raw.content | default('') | b64decode
+          | regex_search('\[sqlagent\][^\[]*enabled\s*=\s*true',
+                         multiline=True)) is not none }}
+  when: option_sql_install_agent | bool
+  tags:
+    - mssql
+
+- name: MSSQL Server | Enable SQL Server Agent in mssql-conf
+  ansible.builtin.command: /opt/mssql/bin/mssql-conf set sqlagent.enabled true
+  become: true
+  register: mssql_agent_conf
+  changed_when: true
+  when:
+    - option_sql_install_agent | bool
+    - not mssql_agent_enabled | bool
+  tags:
+    - mssql
+
+- name: MSSQL Server | Installing SQL Server Full-Text Search
+  ansible.builtin.package:
+    name: mssql-server-fts
+    state: present
+  become: true
+  environment:
+    ACCEPT_EULA: "Y"
+  when: option_sql_install_fulltext | bool
+  tags:
+    - mssql
+
+- name: MSSQL Server | Ensure SQL Server is running and enabled
+  ansible.builtin.service:
+    name: mssql-server
+    enabled: true
+    state: started
+  become: true
+  tags:
+    - mssql
+
+- name: MSSQL Server | Restart SQL Server to apply configuration
+  ansible.builtin.service:
+    name: mssql-server
+    enabled: true
+    state: restarted
+  become: true
+  when: mssql_setup_needed | bool or mssql_agent_conf is changed
+  tags:
+    - mssql
+
+- name: MSSQL Server | Waiting for SQL Server port
+  ansible.builtin.wait_for:
+    port: "{{ mssql_port }}"
+    timeout: 300
+  become: true
+  tags:
+    - mssql
+
+# sqlcmd -S targets explicit loopback IPv4: `localhost` resolves to ::1 first
+# on EL9 and the login handshake stalls there (0x102 timeout, observed live
+# 2026-12-30 on rocky9 + SQL Server 2025); 127.0.0.1 is deterministic.
+- name: MSSQL Server | Check installed version via sqlcmd
+  ansible.builtin.command:
+    argv:
+      - /opt/mssql-tools18/bin/sqlcmd
+      - -S
+      - 127.0.0.1
+      - -U
+      - SA
+      - -P
+      - "{{ mssql_sa_password }}"
+      - -C
+      - -b
+      - -Q
+      - "SELECT @@VERSION"
+  become: true
+  register: mssql_version_result
+  until: mssql_version_result.rc == 0
+  retries: 10
+  delay: 10
+  changed_when: false
+  no_log: true
+  tags:
+    - mssql
+
+- name: MSSQL Server | Create sysadmin user
+  when:
+    - mssql_setup_needed | bool
+    - option_sql_install_user | bool
+  block:
     - name: MSSQL Server | Creating user {{ sql_install_user }}
-      shell: "/opt/mssql-tools/bin/sqlcmd -S localhost -U SA -P {{ mssql_sa_password }} -Q \"CREATE LOGIN [{{ sql_install_user }}] WITH PASSWORD=N'{{ sql_install_user_password }}', DEFAULT_DATABASE=[master], CHECK_EXPIRATION=ON, CHECK_POLICY=ON; ALTER SERVER ROLE [sysadmin] ADD MEMBER [{{ sql_install_user }}]\""
-      become: yes
+      ansible.builtin.command:
+        argv:
+          - /opt/mssql-tools18/bin/sqlcmd
+          - -S
+          - 127.0.0.1
+          - -U
+          - SA
+          - -P
+          - "{{ mssql_sa_password }}"
+          - -C
+          - -b
+          - -Q
+          - "CREATE LOGIN [{{ sql_install_user }}] WITH PASSWORD=N'{{ sql_install_user_password }}', DEFAULT_DATABASE=[master], CHECK_EXPIRATION=ON, CHECK_POLICY=ON; ALTER SERVER ROLE [sysadmin] ADD MEMBER [{{ sql_install_user }}]"
+      become: true
+      changed_when: true
+      no_log: true
       tags:
         - mssql
-
-    when: docker_test is not defined and mssql_present is failed
